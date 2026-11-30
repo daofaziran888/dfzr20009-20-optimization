@@ -25,6 +25,8 @@ export const MODULES: ModuleMeta[] = [
     hold: null,
     actionTargets: {"认证谱系": "已确认", "提交确认": "待确认", "撤回记录": "已撤回"},
     metrics: ["谱系节点总数", "待确认谱系", "已确认谱系"],
+    filterFields: ["登记编号", "工坊名称", "接收状态"],
+    extraActions: ["兑现试学接收"],
   },
   {
     key: "technique",
@@ -49,6 +51,7 @@ export const MODULES: ModuleMeta[] = [
     hold: null,
     actionTargets: {"登记学徒": "已确认", "提交确认": "待确认", "撤回记录": "已撤回"},
     metrics: ["授徒档案总数", "待确认档案", "已确认档案"],
+    extraActions: ["提交草稿", "登记入门", "受理备选", "签发试学接收", "请求撤回试学", "撤回试学接收", "兑现试学接收"],
   },
   {
     key: "artifact",

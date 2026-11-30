@@ -41,7 +41,8 @@
             <span v-else class="no-link-status">—</span>
           </td>
           <td class="row-actions">
-            <button v-for="action in meta.actions" :key="action" class="link" type="button" :data-testid="`action-${row.id}-${action}`" @click="runAction(action, row)">{{ action }}</button>
+            <button v-for="action in rowActions" :key="action" class="link" type="button" :data-testid="`action-${row.id}-${action}`" @click="runAction(action, row)">{{ action }}</button>
+            <button v-if="meta.key === 'apprentice'" class="link" type="button" :data-testid="`review-${row.id}`" @click="openReview(row)">候选复核</button>
           </td>
         </tr>
         <tr v-if="!rows.length"><td :colspan="meta.fields.length + (linkedStatusCol ? 3 : 2)" class="empty-state">暂无{{ meta.name }}数据，可先登记{{ meta.entity }}</td></tr>
@@ -64,6 +65,32 @@
         </div>
       </form>
     </div>
+    <div v-if="reviewOpen" class="modal-backdrop" data-testid="review-panel">
+      <div class="modal review-panel">
+        <h3>候选复核 · 档案 {{ reviewApplicationId }}</h3>
+        <p class="page-desc">{{ reviewMessage }}</p>
+        <p class="status-legend">
+          <span class="legend-item">试学接收单：{{ reviewTrial?.trial_receipt_state ?? '—' }}</span>
+          <span class="legend-item">已兑现：{{ reviewTrial?.fulfilled ? '是' : '否' }}</span>
+          <span class="legend-item">备选可入册：{{ reviewTrial?.backup_can_enroll ? '是' : '否' }}</span>
+          <span class="legend-item">仅办一笔：{{ reviewTrial?.sole_admission_available ? '是' : '否' }}</span>
+        </p>
+        <div class="table-scroll"><table class="data-table">
+          <thead><tr><th>登记编号</th><th>师承关系</th><th>工坊</th><th>师傅</th><th>角色</th><th>可承接</th><th>可认领</th><th>说明</th></tr></thead>
+          <tbody>
+            <tr v-for="c in reviewCandidates" :key="c.lineage_id" :data-lineage="c.lineage_id">
+              <td>{{ c.登记编号 }}</td><td>{{ c.师承关系 }}</td><td>{{ c.工坊名称 }}</td><td>{{ c.师傅 }}</td>
+              <td>{{ c.角色 }}</td><td>{{ c.可承接 ? '是' : '否' }}</td><td>{{ c.可认领 === null ? '—' : (c.可认领 ? '是' : '否') }}</td>
+              <td>{{ [...c.不可承接原因, ...c.冲突提示].join('；') || '—' }}</td>
+            </tr>
+            <tr v-if="!reviewCandidates.length"><td colspan="8" class="empty-state">没有可复核的候选谱系</td></tr>
+          </tbody>
+        </table></div>
+        <div class="page-actions">
+          <button class="btn" data-testid="close-review" type="button" @click="reviewOpen = false">关闭</button>
+        </div>
+      </div>
+    </div>
     <footer class="page-foot">
       <span>共 {{ total }} 条{{ meta.name }}记录</span>
       <span v-if="errorMessage" class="error-text">{{ errorMessage }}</span>
@@ -73,7 +100,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
-import { createEntry, downloadEntries, listEntries, moduleMeta, runAction as applyAction } from '@/api/backend-service'
+import { createEntry, downloadEntries, listEntries, loadCandidates, loadTrialReview, moduleMeta, runAction as applyAction } from '@/api/backend-service'
+import type { CandidateInfo, TrialReview } from '@/api/backend-service'
 import type { EntryRow } from '@/data/types'
 const CROSS_REF_MAP: Record<string, { field: string; idField: string; targetModule: string }[]> = {
   workshop:[],lineage:[{field:'师承关系',idField:'workshop_id',targetModule:'workshop'}],technique:[],
@@ -100,12 +128,18 @@ const rows = ref<EntryRow[]>([])
 const total = ref(0)
 const errorMessage = ref('')
 const filters = ref<Record<string, string>>({})
-const filterFields = meta.fields.slice(0, 3)
+const filterFields = meta.filterFields ?? meta.fields.slice(0, 3)
+const rowActions = [...meta.actions, ...(meta.extraActions ?? [])]
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
 const crossRefCache = ref<Record<string, { id: number; label: string }[]>>({})
 const linkedStatusCache = ref<Record<string, Record<number, string>>>({})
+const reviewOpen = ref(false)
+const reviewApplicationId = ref<number | null>(null)
+const reviewCandidates = ref<CandidateInfo[]>([])
+const reviewTrial = ref<TrialReview | null>(null)
+const reviewMessage = ref('')
 const crossRefs = computed(() => CROSS_REF_MAP[props.moduleKey] ?? [])
 const crossModules = computed(() => CROSS_MODULE_LINKS[props.moduleKey] ?? [])
 const linkedStatusCol = computed(() => crossRefs.value.length > 0)
@@ -139,6 +173,19 @@ async function exportRows() { errorMessage.value = ''; try { await downloadEntri
 function openCreate() { createValues.value = Object.fromEntries(meta.fields.map((field) => [field, ''])); errorMessage.value = ''; showCreate.value = true }
 async function submitCreate() { creating.value = true; errorMessage.value = ''; try { const result = await createEntry(meta.key, createValues.value); if (!result.ok) throw new Error(result.message); showCreate.value = false; await reload() } catch (error) { errorMessage.value = error instanceof Error ? error.message : '登记失败' } finally { creating.value = false } }
 async function runAction(action: string, row: EntryRow) { errorMessage.value = ''; try { const result = await applyAction(meta.key, Number(row.id), action); if (!result.ok) throw new Error(result.message); await reload() } catch (error) { errorMessage.value = error instanceof Error ? error.message : '操作失败' } }
+async function openReview(row: EntryRow) {
+  errorMessage.value = ''
+  reviewApplicationId.value = Number(row.id)
+  reviewOpen.value = true
+  try {
+    const [view, trial] = await Promise.all([loadCandidates(Number(row.id)), loadTrialReview(Number(row.id))])
+    reviewCandidates.value = view.candidates
+    reviewTrial.value = trial
+    reviewMessage.value = view.message
+  } catch (error) {
+    reviewMessage.value = error instanceof Error ? error.message : '候选复核读取失败'
+  }
+}
 let requestNumber = 0
 async function reload() {
   const current = ++requestNumber; errorMessage.value = ''

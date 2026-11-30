@@ -8,7 +8,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
-from app.schemas import ActionPayload, ActionResult, EntryPayload, PageResult
+from app.schemas import ActionPayload, ActionResult, EntryPayload, PageResult, UpdatePayload
 from app.services import service_for
 
 router = APIRouter(prefix="/api", tags=["业务资源"])
@@ -21,6 +21,21 @@ def require_service(module: str):
     return service
 
 
+def _filters(service, request: Request) -> dict[str, str]:
+    """收集查询条件：展示列 + 服务声明的扩展/关联字段（如工坊名称、lineage_id）。"""
+    allowed = (
+        set(service.LIST_FIELDS)
+        | set(getattr(service, "EXTRA_FILTERS", []))
+        | set(getattr(service, "LINK_FIELDS", []))
+        | {"工坊名称"}
+    )
+    return {
+        key: value.strip()
+        for key, value in request.query_params.items()
+        if key in allowed and value.strip()
+    }
+
+
 @router.get("/{module}", response_model=PageResult[dict])
 def list_entries(
     module: str,
@@ -31,13 +46,8 @@ def list_entries(
     size: int = Query(default=20, ge=1, le=200),
 ) -> PageResult[dict]:
     service = require_service(module)
-    filters = {
-        key: value.strip()
-        for key, value in request.query_params.items()
-        if key in service.LIST_FIELDS and value.strip()
-    }
     items, total = service.list_entries(
-        filters=filters, keyword=keyword, status=status, page=page, size=size)
+        filters=_filters(service, request), keyword=keyword, status=status, page=page, size=size)
     return PageResult(items=items, total=total, page=page, size=size)
 
 
@@ -49,11 +59,7 @@ def export_entries(
     status: str | None = Query(default=None),
 ) -> StreamingResponse:
     service = require_service(module)
-    filters = {
-        key: value.strip()
-        for key, value in request.query_params.items()
-        if key in service.LIST_FIELDS and value.strip()
-    }
+    filters = _filters(service, request)
     items, _ = service.list_entries(
         filters=filters, keyword=keyword, status=status, page=1, size=1_000_000)
     output = io.StringIO()
@@ -91,8 +97,21 @@ def create_entry(module: str, payload: EntryPayload) -> ActionResult:
     return ActionResult(ok=True, message=f"{service.ENTITY}已登记", entry=entry)
 
 
+@router.patch("/{module}/{entry_id}", response_model=ActionResult)
+def update_entry(module: str, entry_id: int, payload: UpdatePayload) -> ActionResult:
+    service = require_service(module)
+    entry, errors = service.update_entry(entry_id, payload.values)
+    if errors:
+        return ActionResult(ok=False, message="；".join(errors))
+    return ActionResult(ok=True, message=f"{service.ENTITY}已更新", entry=entry)
+
+
 @router.post("/{module}/{entry_id}/actions", response_model=ActionResult)
 def run_action(module: str, entry_id: int, payload: ActionPayload) -> ActionResult:
     service = require_service(module)
-    entry, message = service.run_action(entry_id, payload.action.strip())
+    runner = getattr(service, "run_action_with", None)
+    if runner is not None:
+        entry, message = runner(entry_id, payload.action.strip(), payload.values)
+    else:
+        entry, message = service.run_action(entry_id, payload.action.strip())
     return ActionResult(ok=entry is not None, message=message, entry=entry)

@@ -19,6 +19,10 @@ export type ModuleMeta = {
   actionTargets: Record<string, string>
   hold?: { action: string; source: string; match_field: string; source_status: string; message: string } | null
   metrics: string[]
+  // 查询条件可用的字段（默认取前三个展示列）。
+  filterFields?: string[]
+  // 受理方额外动作，按行展示在“可执行动作”里。
+  extraActions?: string[]
 }
 
 export type PageResult = {

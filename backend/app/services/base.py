@@ -15,6 +15,14 @@ class BaseModuleService:
     ACTION_RULES: dict[str, str] = {}
     NEGATIVE_ACTIONS: list[str] = []
     ACTION_HOLD = None
+    # 额外可检索字段（不在列表展示列里，但允许作为查询条件传入）。
+    EXTRA_FILTERS: list[str] = []
+    # 登记时需要落库的跨模块关联字段。
+    LINK_FIELDS: list[str] = []
+    # 这些字段按完整值精确匹配，避免编号被当成长度不限的关键字做模糊扫描。
+    EXACT_FIELDS: set[str] = set()
+    # 记录内部保留字段，登记/更新时不允许由调用方覆盖。
+    RESERVED_FIELDS = {"id", "status", "pending", "abnormal"}
 
     def list_entries(
         self,
@@ -26,12 +34,11 @@ class BaseModuleService:
         size: int = 20,
     ) -> tuple[list[dict[str, Any]], int]:
         rows = list(store.rows(self.MODULE))
+        allowed = set(self.LIST_FIELDS) | set(self.EXTRA_FILTERS)
         for field, expected in (filters or {}).items():
-            if field in self.LIST_FIELDS:
-                rows = [
-                    row for row in rows
-                    if expected.casefold() in str(row.get(field, "")).casefold()
-                ]
+            if field not in allowed:
+                continue
+            rows = [row for row in rows if self._matches(row, field, expected)]
         if keyword and self.LIST_FIELDS:
             field = self.LIST_FIELDS[0]
             rows = [row for row in rows if keyword.casefold() in str(row.get(field, "")).casefold()]
@@ -41,8 +48,36 @@ class BaseModuleService:
         start = (page - 1) * size
         return rows[start:start + size], total
 
+    def _matches(self, row: dict[str, Any], field: str, expected: str) -> bool:
+        if field in self.EXACT_FIELDS:
+            # 完整登记编号等标识字段按整值比较，避免前缀串命中同姓名的其他登记。
+            return str(row.get(field, "")) == expected
+        return expected.casefold() in str(row.get(field, "")).casefold()
+
     def get_entry(self, entry_id: int) -> dict[str, Any] | None:
         return store.find(self.MODULE, entry_id)
+
+    def update_entry(self, entry_id: int, values: dict[str, Any]) -> tuple[dict[str, Any] | None, list[str]]:
+        """局部更新一条记录；先校验后写入，失败时不留半条改动。"""
+        with store.edit(self.MODULE):
+            entry = store.find(self.MODULE, entry_id)
+            if entry is None:
+                return None, [f"{self.ENTITY} {entry_id} 不存在或已归档"]
+            errors = self._validate_update(entry, values)
+            if errors:
+                return None, errors
+            self._apply_update(entry, values)
+            entry["pending"] = entry.get("status") != "已确认"
+            return entry, []
+
+    def _validate_update(self, entry: dict[str, Any], values: dict[str, Any]) -> list[str]:
+        return []
+
+    def _apply_update(self, entry: dict[str, Any], values: dict[str, Any]) -> None:
+        for field, value in values.items():
+            if field in self.RESERVED_FIELDS or field.startswith("_"):
+                continue
+            entry[field] = value
 
     def create_entry(self, values: dict[str, Any]) -> tuple[dict[str, Any] | None, list[str]]:
         with store.edit(self.MODULE):
@@ -58,6 +93,7 @@ class BaseModuleService:
         rows = store.rows(self.MODULE)
         entry = {"id": max((int(row.get("id", 0)) for row in rows), default=0) + 1}
         entry.update({field: values.get(field) for field in self.LIST_FIELDS})
+        entry.update({field: values.get(field) for field in self.LINK_FIELDS if field in values})
         entry["status"] = self.STATUS_ORDER[0]
         entry["pending"] = True
         entry["abnormal"] = False
